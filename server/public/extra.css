@@ -4418,3 +4418,21 @@ table.lines input[type="number"] {
     min-width: 96px;
   }
 }
+/* ---------- Количество материала: окно всегда вмещает цифры --------------- */
+
+table.lines input[type="number"],
+.material-workspace table.lines input[type="number"],
+.material-list table.lines input[type="number"],
+.material-entry table.lines input[type="number"] {
+  width: 118px !important;
+  min-width: 118px !important;
+}
+
+@media (max-width: 780px) {
+  table.lines input[type="number"],
+  .material-workspace table.lines input[type="number"],
+  .material-list table.lines input[type="number"] {
+    width: 104px !important;
+    min-width: 104px !important;
+  }
+}

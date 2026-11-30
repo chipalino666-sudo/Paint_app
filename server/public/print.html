@@ -37,7 +37,7 @@
   table {
     width: 100%;
     border-collapse: collapse;
-    table-layout: fixed;
+    table-layout: auto;
     font-size: 10px;
   }
 
@@ -52,7 +52,8 @@
   th { font-size: 10px; text-align: center; font-weight: bold; }
 
   th.c1, td.c1 { width: 62px; }
-  th.c3, td.c3 { width: 68px; text-align: center; white-space: nowrap; }
+  th.c3, td.c3 { width: 1%; text-align: center; white-space: nowrap; padding-left: 6px; padding-right: 6px; }
+  td { word-break: break-word; }
 
   .totals {
     margin-top: 12px;
