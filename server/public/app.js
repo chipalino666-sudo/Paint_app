@@ -201,6 +201,31 @@
     }, 700);
   }
 
+  /** В списке списания колесо и стрелки не должны менять количество. */
+  function guardWriteOffQty() {
+    if (window.__qtyGuard) return;
+    window.__qtyGuard = true;
+
+    document.addEventListener('wheel', (event) => {
+      const input = event.target instanceof Element ? event.target.closest('input[data-qty]') : null;
+      if (!input || document.activeElement !== input) return;
+
+      event.preventDefault();
+      window.scrollBy(0, event.deltaY);
+    }, { passive: false });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+
+      const input = event.target;
+      if (input && input.matches && input.matches('input[data-qty]')) {
+        event.preventDefault();
+      }
+    });
+  }
+
+  guardWriteOffQty();
+
   const STATUS_HINT = {
     accepted: 'Машина принята. «В работе» станет сама, как только добавят работу или спишут материал',
     in_work: 'Работа идёт: работы и списание открыты',
@@ -2315,6 +2340,19 @@ async function openOrder(id) {
     `).join('');
   }
 
+  /** Пересчитываем итоги без перерисовки всей карточки. */
+  function updateOrderTotals(order) {
+    const totals = document.querySelector('[data-panel="materials"] .totals');
+    if (!totals) return;
+
+    const values = totals.querySelectorAll('.t-v');
+    if (values.length < 3) return;
+
+    values[0].textContent = money(order.works_sum);
+    values[1].textContent = money(order.materials_sum);
+    values[2].textContent = money(order.total);
+  }
+
   function bindOrderEvents(order, canEdit, canEditPrices) {
     $('#btnBack').addEventListener('click', () => showView('orders'));
     if ($('#btnFocusMaterials')) $('#btnFocusMaterials').addEventListener('click', () => setFocusMode(true));
@@ -2359,8 +2397,22 @@ async function openOrder(id) {
             method: 'PATCH',
             body: { qty: Number(input.value) }
           });
+
           state.order = data.order;
-          renderOrder();
+
+          // Обновляем строку и итоги на месте — без перерисовки и прыжка наверх
+          const row = (data.order.materials || []).find((m) => Number(m.id) === Number(input.dataset.qty));
+
+          if (row) {
+            input.value = qty(row.qty);
+
+            const tr = input.closest('tr');
+            const sum = tr ? tr.querySelector('.mono') : null;
+            if (sum) sum.textContent = money(row.sum);
+          }
+
+          updateOrderTotals(data.order);
+          loadDesk();
         } catch (error) {
           toast(error.message);
         }
@@ -3062,9 +3114,21 @@ async function openOrder(id) {
       </div>
     `;
 
-    let mode = 'materials';
+    let mode = writeOffMode;
 
     renderMaterialChips();
+
+    // Карточка перерисовывается после каждого добавления — возвращаем, что было открыто
+    box.querySelectorAll('.mode-tabs button').forEach((b) => {
+      b.classList.toggle('active', b.dataset.mode === mode);
+    });
+
+    if ($('#addSearchWrap')) $('#addSearchWrap').classList.toggle('hidden', mode === 'recipes');
+    if ($('#addRecipeWrap')) $('#addRecipeWrap').classList.toggle('hidden', mode !== 'recipes');
+    if ($('#matSearch')) $('#matSearch').value = lastMaterialQuery;
+
+    if (mode === 'favorites') renderFavorites(lastMaterialQuery);
+    else if (mode === 'materials' && lastMaterialQuery) searchMaterials(lastMaterialQuery);
 
     // Быстрый набор работает только с готовыми красками: ищем по названию
     loadQuickRecipes();
@@ -3151,12 +3215,15 @@ async function openOrder(id) {
     box.querySelectorAll('.mode-tabs button').forEach((button) => {
       button.addEventListener('click', () => {
         mode = button.dataset.mode;
+        writeOffMode = mode;
+        lastMaterialQuery = '';
+        if ($('#matSearch')) $('#matSearch').value = '';
         box.querySelectorAll('.mode-tabs button').forEach((b) => b.classList.toggle('active', b === button));
         $('#addSearchWrap').classList.toggle('hidden', mode === 'recipes');
         $('#addRecipeWrap').classList.toggle('hidden', mode !== 'recipes');
 
         if (mode === 'recipes') renderRecipeSearch('');
-        else if (mode === 'favorites') showFavorites($('#matResults'));
+        else if (mode === 'favorites') renderFavorites('');
         else searchMaterials($('#matSearch').value.trim());
       });
     });
@@ -3165,13 +3232,21 @@ async function openOrder(id) {
     let timer = null;
 
     search.addEventListener('input', () => {
-      clearTimeout(timer);
+      clearTimeout(materialSearchTimer);
       const value = search.value.trim();
-      if (!value) {
+      lastMaterialQuery = search.value;
+
+      if (mode === 'favorites') {
+        renderFavorites(value);
+        return;
+      }
+
+        if (!value) {
         $('#matResults').classList.add('hidden');
         return;
       }
-      timer = setTimeout(() => searchMaterials(value), 180);
+
+      materialSearchTimer = setTimeout(() => searchMaterials(value), 180);
     });
 
     search.addEventListener('keydown', (event) => {
@@ -3200,6 +3275,12 @@ async function openOrder(id) {
 
   let materialCategory = 'all';
   let clearAfterAdd = readBool('paintShopClearAfterAdd', true);
+
+  // Что было открыто в списании: вкладка и строка поиска
+  let writeOffMode = 'materials';
+  let lastMaterialQuery = '';
+  let favoriteItems = null;
+  let materialSearchTimer = null;
 
   function readBool(key, fallback) {
     try {
@@ -3579,6 +3660,9 @@ async function openOrder(id) {
     try {
       const data = await api('/api/materials?q=' + encodeURIComponent(term));
 
+      // Запрос вернулся позже, чем поиск очистили — не показываем старое
+      if (String(term || '').trim() !== lastMaterialQuery.trim()) return;
+
       wrap.innerHTML = data.materials.slice(0, 8).map((item) => `
         <div class="row" data-norm-item="${esc(item.code)}">
           <span class="code">${esc(item.code)}</span>
@@ -3641,11 +3725,17 @@ async function openOrder(id) {
   async function searchMaterials(term) {
     const wrap = $('#matResults');
 
+    // Пока шёл запрос, поиск могли очистить — не возвращаем старые результаты
+    if (String(term || '').trim() !== lastMaterialQuery.trim()) return;
+
     const hint = $('#matHint');
     if (hint) hint.classList.toggle('hidden', Boolean(term));
 
     try {
       const data = await api('/api/materials?q=' + encodeURIComponent(term));
+
+      // Запрос вернулся позже, чем поиск очистили — не показываем старое
+      if (String(term || '').trim() !== lastMaterialQuery.trim()) return;
       wrap.innerHTML = '';
 
       if (!data.materials.length) {
@@ -3653,6 +3743,8 @@ async function openOrder(id) {
         wrap.classList.remove('hidden');
         return;
       }
+
+      wrap.dataset.fav = '0';
 
       const list = materialCategory === 'all'
         ? data.materials
@@ -3747,6 +3839,13 @@ async function openOrder(id) {
 
       const button = event.currentTarget;
       const nowFav = await toggleFavorite(item.code);
+      favoriteItems = null;
+
+      const list = $('#matResults');
+      if (list && list.dataset.fav === '1') {
+        renderFavorites($('#matSearch') ? $('#matSearch').value.trim() : '');
+        return;
+      }
 
       button.textContent = nowFav ? '★' : '☆';
       button.classList.toggle('active', nowFav);
@@ -3764,23 +3863,52 @@ async function openOrder(id) {
 
   async function showFavorites(wrap) {
     await loadFavorites();
+    await renderFavorites(listenFilter());
+  }
 
-    wrap.innerHTML = '<div class="row" style="cursor:default">Загрузка…</div>';
+  function listenFilter() {
+    const input = $('#matSearch');
+    return input ? input.value.trim() : '';
+  }
+
+  /** Избранное: показываем весь список всегда, строка поиска только фильтрует. */
+  async function renderFavorites(filter = '') {
+    const wrap = $('#matResults');
+    if (!wrap) return;
+
+    wrap.dataset.fav = '1';
     wrap.classList.remove('hidden');
 
-    try {
-      const data = await api('/api/favorites');
-      wrap.innerHTML = '';
+    await loadFavorites();
 
-      if (!data.favorites.length) {
-        wrap.innerHTML = '<div class="row" style="cursor:default">Пока пусто — отметьте материалы звёздочкой</div>';
+    if (favoriteItems === null) {
+      wrap.innerHTML = '<div class="row" style="cursor:default">Загрузка…</div>';
+
+      try {
+        const data = await api('/api/favorites');
+        favoriteItems = data.favorites || [];
+      } catch (error) {
+        favoriteItems = [];
+        wrap.innerHTML = `<div class="row" style="cursor:default">${esc(error.message)}</div>`;
         return;
       }
-
-      data.favorites.forEach((item) => wrap.appendChild(materialRow(item)));
-    } catch (error) {
-      wrap.innerHTML = `<div class="row" style="cursor:default">${esc(error.message)}</div>`;
     }
+
+    const text = String(filter || '').trim().toLowerCase();
+
+    const rows = text
+      ? favoriteItems.filter((item) => [item.name, item.code, item.aliases].join(' ').toLowerCase().includes(text))
+      : favoriteItems;
+
+    if (!rows.length) {
+      wrap.innerHTML = `<div class="row" style="cursor:default">${
+        text ? 'Ничего не найдено' : 'Пока пусто — отметьте материалы звёздочкой'
+      }</div>`;
+      return;
+    }
+
+    wrap.innerHTML = '';
+    rows.forEach((item) => wrap.appendChild(materialRow(item)));
   }
 
   async function addMaterial(item, kind) {
@@ -3792,7 +3920,8 @@ async function openOrder(id) {
         body: {
           code: item.code,
           name: item.name,
-          unit: kind === 'paint' ? 'г' : (item.unit || 'шт'),
+          // Единица — как у материала в базе (граммы только у автоэмалей)
+          unit: item.unit || (kind === 'paint' ? 'г' : 'шт'),
           kind,
           qty: 1
         }
@@ -3803,6 +3932,8 @@ async function openOrder(id) {
 
       // «Очищать поиск при добавлении» — как в отдельной программе
       if (clearAfterAdd) {
+        lastMaterialQuery = '';
+        clearTimeout(materialSearchTimer);
         const input = $('#matSearch');
         const results = $('#matResults');
 
@@ -5168,6 +5299,9 @@ function renderWarehouse() {
 
     try {
       const data = await api('/api/materials?q=' + encodeURIComponent(term));
+
+      // Запрос вернулся позже, чем поиск очистили — не показываем старое
+      if (String(term || '').trim() !== lastMaterialQuery.trim()) return;
       if (!data.materials.length) {
         list.classList.remove('open');
         return;
@@ -5806,6 +5940,9 @@ async function loadUsers() {
 
     try {
       const data = await api('/api/materials?q=' + encodeURIComponent(term));
+
+      // Запрос вернулся позже, чем поиск очистили — не показываем старое
+      if (String(term || '').trim() !== lastMaterialQuery.trim()) return;
 
       wrap.innerHTML = data.materials.slice(0, 8).map((item) => `
         <div class="row" data-tds-pick="${esc(item.code)}">

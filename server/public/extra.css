@@ -4436,3 +4436,16 @@ table.lines input[type="number"],
     min-width: 104px !important;
   }
 }
+
+/* ---------- Количество в списании: без стрелок и колеса ------------------- */
+
+input[data-qty]::-webkit-outer-spin-button,
+input[data-qty]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[data-qty] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
