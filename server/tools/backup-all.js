@@ -29,6 +29,24 @@ if (!fs.existsSync(DB_PATH)) {
   process.exit(1);
 }
 
+// Подчищаем прошлые снимки: раньше их удаляли по ssh с Windows-машины,
+// а этот шаг мог зависнуть — теперь чистим на самой машине
+try {
+  for (const name of fs.readdirSync('/tmp')) {
+    if (!name.startsWith('lonjeron-backup-') || !name.endsWith('.tar.gz')) continue;
+
+    const full = path.join('/tmp', name);
+
+    try {
+      if (Date.now() - fs.statSync(full).mtimeMs > 24 * 60 * 60 * 1000) fs.rmSync(full, { force: true });
+    } catch (error) {
+      /* файл уже удалён */
+    }
+  }
+} catch (error) {
+  /* /tmp недоступен — не критично */
+}
+
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 16);
 const workDir = fs.mkdtempSync('/tmp/lonjeron-bk-');
 const snapPath = path.join(workDir, 'paint.db');

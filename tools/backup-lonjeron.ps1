@@ -23,7 +23,7 @@ $networkKeepDays = 365
 
 New-Item -ItemType Directory -Path $backupDir -Force | Out-Null
 
-$stamp = Get-Date -Format 'yyyy-MM-dd_HHmm'
+$stamp = Get-Date -Format 'yyyy-MM-dd_HHmmss'
 $localFile = Join-Path $backupDir "lonjeron-$stamp.tar.gz"
 
 $sshOptions = @(
@@ -40,6 +40,30 @@ function Write-Log($text) {
   Add-Content -Path $logFile -Value $line -Encoding UTF8
 }
 
+function Wait-Server {
+  # Задача запускается сразу после включения компьютера, когда сети ещё нет —
+  # поэтому ждём сервер до 10 минут, а не падаем с первой попытки
+  param([int]$tries = 20, [int]$delaySec = 15)
+
+  for ($i = 1; $i -le $tries; $i++) {
+    try {
+      $probe = & ssh @sshOptions $serverHost 'echo ready' 2>$null
+
+      if (($probe | Out-String).Trim() -eq 'ready') {
+        if ($i -gt 1) { Write-Log "сервер ответил с попытки $i" }
+        return $true
+      }
+    } catch {
+      # сеть ещё не поднялась — пробуем ещё
+    }
+
+    Write-Log "сервер недоступен, попытка $i из $tries, ждём $delaySec с"
+    Start-Sleep -Seconds $delaySec
+  }
+
+  return $false
+}
+
 function Send-Alert($text) {
   try {
     # Текст передаём в base64 — иначе кавычки и пробелы ломают команду
@@ -51,9 +75,22 @@ function Send-Alert($text) {
   }
 }
 
+# повторы для предупреждения — связь может появиться позже
+function Send-AlertRetry($text) {
+  for ($i = 1; $i -le 3; $i++) {
+    Send-Alert $text
+    Start-Sleep -Seconds 20
+  }
+}
+
 $remoteFile = $null
 
 try {
+  # 0. Ждём сеть: задача часто стартует сразу после включения компьютера
+  if (-not (Wait-Server)) {
+    throw 'сервер недоступен: не дождались сети за 10 минут'
+  }
+
   # 1. На сервере собираем архив: база + загрузки + настройки
   $reply = & ssh @sshOptions $serverHost "cd /opt/paint/server && node --no-warnings tools/backup-all.js 2>/dev/null"
   Write-Log "снимок: $reply"
@@ -89,7 +126,7 @@ try {
     }
   } catch {
     Write-Log "сетевая копия не удалась: $($_.Exception.Message)"
-    Send-Alert "Бэкап Лонжерон: копия на сетевой диск не сделана ($(Get-Date -Format 'dd.MM HH:mm')). Причина: $($_.Exception.Message). Локальная копия сделана."
+    Send-AlertRetry "Бэкап Лонжерон: копия на сетевой диск не сделана ($(Get-Date -Format 'dd.MM HH:mm')). Причина: $($_.Exception.Message). Локальная копия сделана."
   }
 
   # 4. Чистим старое
@@ -112,19 +149,14 @@ try {
     Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$localKeepDays) } |
     ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
 
-  # 5. Убираем архив на сервере
-  if ($remoteFile) {
-    & ssh @sshOptions $serverHost "rm -f $remoteFile" 2>$null | Out-Null
-  }
+  # 5. Архив на сервере убирает сам backup-all.js при следующем запуске
+
 
   Write-Log 'готово'
 } catch {
   Write-Log "ОШИБКА: $($_.Exception.Message)"
-  Send-Alert "Бэкап Лонжерон не сделан ($(Get-Date -Format 'dd.MM HH:mm')). Причина: $($_.Exception.Message). Проверьте компьютер с бэкапом."
-
-  if ($remoteFile) {
-    & ssh @sshOptions $serverHost "rm -f $remoteFile" 2>$null | Out-Null
-  }
+  Send-AlertRetry "Бэкап Лонжерон не сделан ($(Get-Date -Format 'dd.MM HH:mm')). Причина: $($_.Exception.Message). Проверьте компьютер с бэкапом."
 
   exit 1
+
 }
